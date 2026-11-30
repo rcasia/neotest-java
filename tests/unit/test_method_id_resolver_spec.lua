@@ -159,6 +159,51 @@ describe("Method Id Resolver", function()
 		)
 	end)
 
+	it("erases generic type arguments from the parameter types", function()
+		local fake_platform = function(_feature)
+			return false
+		end
+
+		local resolver = MethodIdResolver({
+			binaries = fake_binaries,
+			classpath_provider = fake_classpath_provider,
+			command_executor = fake_command_executor({
+				stdout = [[
+    Compiled from "Something1Test.java"
+    public class com.example.application.Something1Test {
+        void with_map(java.lang.String, java.util.Map<java.lang.String, java.lang.Object>);
+        void with_nested(java.util.List<java.util.Map<java.lang.String, java.lang.Object>>, int);
+        void with_wildcard(java.util.List<? extends java.lang.Number>, java.util.Map<?, ?>);
+        void with_array(java.util.List<java.lang.String>[], int);
+        void with_nothing_generic(java.lang.String, int);
+    }
+				]],
+				stderr = "",
+				exit_code = 0,
+			}),
+			platform = fake_platform,
+		})
+
+		-- JUnit loads every parameter type with Class.forName, so the type arguments have to go: a selector with
+		-- `java.util.Map<java.lang.String, java.lang.Object>` fails with "Failed to load parameter type"
+		eq(
+			"with_map(java.lang.String, java.util.Map)",
+			resolver.resolve_complete_method_id("com.example.ExampleTest", "with_map", module_dir)
+		)
+		eq(
+			"with_nested(java.util.List, int)",
+			resolver.resolve_complete_method_id("com.example.ExampleTest", "with_nested", module_dir)
+		)
+		eq(
+			"with_wildcard(java.util.List, java.util.Map)",
+			resolver.resolve_complete_method_id("com.example.ExampleTest", "with_wildcard", module_dir)
+		)
+		eq(
+			"with_array(java.util.List[], int)",
+			resolver.resolve_complete_method_id("com.example.ExampleTest", "with_array", module_dir)
+		)
+	end)
+
 	it("caches javap_path per module_dir instead of reusing the first-resolved one", function()
 		local fake_platform = function(_feature)
 			return false
