@@ -1,3 +1,18 @@
+--- javap prints the parameter types of a method with their type arguments, for example
+--- `java.lang.String, java.util.Map<java.lang.String, java.lang.Object>`. JUnit loads each parameter type of a
+--- `--select-method` selector with `Class.forName`, so the type arguments have to be removed (and their commas with them,
+--- or the list is split in the wrong places).
+--- @param params string
+--- @return string
+local function erase_generics(params)
+	local previous
+	repeat
+		previous = params
+		params = params:gsub("<[^<>]*>", "")
+	until params == previous
+	return params
+end
+
 --- @class neotest-java.MethodIdResolver
 --- @field public resolve_complete_method_id fun(classname: string, method_id: string, module_dir: neotest-java.Path): string
 --- @class neotest-java.MethodIdResolver.Dependencies
@@ -73,7 +88,7 @@ local MethodIdResolver = function(deps)
 			if #filtered_result == 0 then
 				return method_id .. "()"
 			end
-			return ("%s(%s)"):format(filtered_result[1].name, filtered_result[1].params)
+			return ("%s(%s)"):format(filtered_result[1].name, erase_generics(filtered_result[1].params))
 		end,
 	}
 end
