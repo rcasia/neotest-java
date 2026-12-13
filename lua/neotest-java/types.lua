@@ -8,6 +8,8 @@
 ---@field path string
 ---@field range integer[]
 ---@field ref fun(): string
+---@field name_range? integer[]
+---@field name_utf16_col? integer
 
 ---@class neotest.Tree
 ---@field data fun(): neotest.Position
@@ -62,4 +64,5 @@
 ---@class vim.lsp.Client
 ---@field initialized boolean
 ---@field attached_buffers table<number, boolean>
----@field request fun(self: vim.lsp.Client, method: string, params: table, callback: fun(err: table?, result: table?), bufnr: number?)
+---@field request fun(self: vim.lsp.Client, method: string, params: table, callback: fun(err: table?, result: table?), bufnr: number?): boolean, integer?
+---@field cancel_request fun(self: vim.lsp.Client, request_id: integer): boolean

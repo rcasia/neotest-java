@@ -18,6 +18,7 @@ local checksum = require("neotest-java.util.checksum")
 local JunitVersionDetector = require("neotest-java.util.junit_version_detector")
 local MethodIdResolver = require("neotest-java.method_id_resolver")
 local ClasspathProvider = require("neotest-java.core.spec_builder.compiler.classpath_provider")
+local ProjectNameResolver = require("neotest-java.core.spec_builder.project_name_resolver")
 local CommandExecutor = require("neotest-java.command.command_executor")
 local scan = require("neotest-java.util.dir_scan")
 local build_tools = require("neotest-java.build_tool")
@@ -79,6 +80,7 @@ end
 --- @field lsp_compiler? NeotestJavaCompiler
 --- @field build_tool_getter? fun(project_type: string): neotest-java.BuildTool
 --- @field method_id_resolver? neotest-java.MethodIdResolver
+--- @field project_name_resolver? neotest-java.ProjectNameResolver
 
 --- @class neotest-java.ResolvedDeps
 --- @field root_finder { find_root: fun(dir: string): string | nil }
@@ -90,6 +92,7 @@ end
 --- @field lsp_compiler NeotestJavaCompiler
 --- @field build_tool_getter fun(project_type: string): neotest-java.BuildTool
 --- @field method_id_resolver neotest-java.MethodIdResolver
+--- @field project_name_resolver neotest-java.ProjectNameResolver
 
 --- @param deps neotest-java.Dependencies | nil
 --- @return neotest-java.ResolvedDeps
@@ -105,6 +108,11 @@ local function resolve_deps(deps)
 			binaries = _binaries,
 		})
 
+	local _project_name_resolver = deps.project_name_resolver
+		or ProjectNameResolver({
+			client_provider = _client_provider,
+		})
+
 	return {
 		root_finder = deps.root_finder or root_finder,
 		check_junit_jar_deps = deps.check_junit_jar_deps or {},
@@ -114,6 +122,7 @@ local function resolve_deps(deps)
 		lsp_compiler = deps.lsp_compiler or compilers.lsp,
 		build_tool_getter = deps.build_tool_getter or build_tools.get,
 		method_id_resolver = _method_id_resolver,
+		project_name_resolver = _project_name_resolver,
 	}
 end
 
@@ -194,6 +203,7 @@ local function NeotestJavaAdapter(config, deps)
 	})
 
 	local spec_builder = SpecBuilder({
+		project_name_resolver = resolved.project_name_resolver,
 		classpath_provider = resolved.classpath_provider,
 		binaries = resolved.binaries,
 		mkdir = mkdir,
