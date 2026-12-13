@@ -151,6 +151,12 @@ describe("SpecBuilder", function()
 		-- when
 		---@diagnostic disable-next-line: missing-fields
 		local spec_builder_instance = SpecBuilder({
+			project_name_resolver = {
+				resolve = function()
+					error("Project name resolver must not be called for normal test execution")
+				end,
+			},
+
 			mkdir = function() end,
 
 			scan = function(_base_dir, opts)
@@ -518,166 +524,199 @@ describe("SpecBuilder", function()
 		)
 	end)
 
-	it("builds spec for debug test (dap strategy)", function()
-		-- Mock dap module to avoid error
-		package.loaded["dap"] = {}
+	local dap_cases = {
+		{
+			name = "uses the resolved JDTLS project name",
+			resolved_name = "com.example-example-project",
+			use_resolver = true,
+			expected_name = "com.example-example-project",
+		},
+		{
+			name = "falls back to the module name when resolution fails",
+			use_resolver = true,
+			expected_name = "example-project",
+		},
+		{
+			name = "uses the module name when no resolver is provided",
+			use_resolver = false,
+			expected_name = "example-project",
+		},
+	}
 
-		local tree = Tree.from_list({
-			id = "com.example.ExampleTest#shouldNotFail()",
-			path = "/user/home/root/src/test/java/com/example/ExampleTest.java",
-			name = "shouldNotFail",
-			type = "test",
-		}, function(x)
-			return x
-		end)
-		-- Add ref method to the tree node
-		local position = tree:data()
-		local node = tree:get_key(position.id)
-		if node then
-			local node_data = node:data()
-			node_data.ref = function()
-				return position.id
-			end
-		else
-			-- If node is not found, add ref directly to position via metatable
-			local mt = getmetatable(position) or {}
-			local original_index = mt.__index
-			mt.__index = function(t, k)
-				if k == "ref" then
-					return function()
-						return position.id
+	for _, case in ipairs(dap_cases) do
+		it("builds spec for debug test: " .. case.name, function()
+			-- Mock dap module to avoid error
+			package.loaded["dap"] = {}
+
+			local tree = Tree.from_list({
+				id = "com.example.ExampleTest#shouldNotFail()",
+				path = "/user/home/root/src/test/java/com/example/ExampleTest.java",
+				name = "shouldNotFail",
+				type = "test",
+				name_range = { 10, 9, 10, 22 },
+			}, function(x)
+				return x
+			end)
+			-- Add ref method to the tree node
+			local position = tree:data()
+			local node = tree:get_key(position.id)
+			if node then
+				local node_data = node:data()
+				node_data.ref = function()
+					return position.id
+				end
+			else
+				-- If node is not found, add ref directly to position via metatable
+				local mt = getmetatable(position) or {}
+				local original_index = mt.__index
+				mt.__index = function(t, k)
+					if k == "ref" then
+						return function()
+							return position.id
+						end
+					end
+					if original_index then
+						return original_index(t, k)
 					end
 				end
-				if original_index then
-					return original_index(t, k)
-				end
+				setmetatable(position, mt)
 			end
-			setmetatable(position, mt)
-		end
 
-		local test_config = {
-			junit_jar = Path("my-junit-jar.jar"),
-		}
-		local project_paths = {
-			Path("."),
-			Path("./src/test/java/com/example/ExampleTest.java"),
-			Path("./pom.xml"),
-		}
+			local test_config = {
+				junit_jar = Path("my-junit-jar.jar"),
+			}
+			local project_paths = {
+				Path("."),
+				Path("./src/test/java/com/example/ExampleTest.java"),
+				Path("./pom.xml"),
+			}
 
-		-- Mock launch_debug_test
-		local mock_terminated_event = { mock = "event" }
-		local launch_debug_test_called = false
-		local launch_debug_test_args = {}
-		local captured_port = nil
+			-- Mock launch_debug_test
+			local mock_terminated_event = { mock = "event" }
+			local launch_debug_test_called = false
+			local launch_debug_test_args = {}
+			local captured_port = nil
 
-		local launch_debug_test = function(command, args, cwd)
-			launch_debug_test_called = true
-			launch_debug_test_args = { command = command, args = args, cwd = cwd }
-			-- Extract port from debug agent arguments
-			for _, arg in ipairs(args) do
-				local port_match = string.match(arg, "address=0%.0%.0%.0:(%d+)")
-				if port_match then
-					captured_port = tonumber(port_match)
+			local launch_debug_test = function(command, args, cwd)
+				launch_debug_test_called = true
+				launch_debug_test_args = { command = command, args = args, cwd = cwd }
+				-- Extract port from debug agent arguments
+				for _, arg in ipairs(args) do
+					local port_match = string.match(arg, "address=0%.0%.0%.0:(%d+)")
+					if port_match then
+						captured_port = tonumber(port_match)
+					end
 				end
+				return mock_terminated_event
 			end
-			return mock_terminated_event
-		end
 
-		-- when
-		---@diagnostic disable-next-line: missing-fields
-		local spec_builder_instance = SpecBuilder({
-			mkdir = function() end,
-
-			scan = function(_base_dir, opts)
-				opts = opts or {}
-				if opts.search_patterns and opts.search_patterns[1] == Path("test/resources$"):to_string() then
-					return { Path("additional1"), Path("additional2") }
-				end
-
-				return project_paths
-			end,
-			compile = function(base_dir)
-				assert(
-					base_dir == Path("."),
-					"should compile with the project root as base_dir: "
-						.. vim.inspect({ actual = base_dir:to_string(), expected = Path("."):to_string() })
-				)
-			end,
-			classpath_provider = {
-				get_classpath = function(base_dir, additional_classpaths)
-					eq(Path("."), base_dir)
-					eq({ Path("additional1"), Path("additional2") }, additional_classpaths)
-
-					return "classpath-file-argument"
-				end,
-			},
-			report_folder_name_gen = function(module_dir, build_dir)
-				eq(Path("."), module_dir)
-				eq(Path("target"), build_dir)
-
-				return Path("report_folder")
-			end,
-			build_tool_getter = function()
-				--- @type neotest-java.BuildTool
-				return FakeBuildTool
-			end,
-			detect_project_type = function()
-				return "maven"
-			end,
+			-- when
 			---@diagnostic disable-next-line: missing-fields
-			binaries = {
-				java = function()
-					return Path("java")
+			local spec_builder_instance = SpecBuilder({
+				mkdir = function() end,
+
+				scan = function(_base_dir, opts)
+					opts = opts or {}
+					if opts.search_patterns and opts.search_patterns[1] == Path("test/resources$"):to_string() then
+						return { Path("additional1"), Path("additional2") }
+					end
+
+					return project_paths
 				end,
-			},
-			launch_debug_test = launch_debug_test,
-		})
-		local actual = spec_builder_instance.build_spec({ tree = tree, strategy = "dap" }, test_config)
+				compile = function(base_dir)
+					assert(
+						base_dir == Path("."),
+						"should compile with the project root as base_dir: "
+							.. vim.inspect({ actual = base_dir:to_string(), expected = Path("."):to_string() })
+					)
+				end,
+				classpath_provider = {
+					get_classpath = function(base_dir, additional_classpaths)
+						eq(Path("."), base_dir)
+						eq({ Path("additional1"), Path("additional2") }, additional_classpaths)
 
-		-- then
-		assert(launch_debug_test_called, "launch_debug_test should be called")
-		eq("java", launch_debug_test_args.command)
-		eq(Path("."), launch_debug_test_args.cwd)
-		assert(captured_port ~= nil, "port should be captured from debug agent arguments")
-		assert(
-			vim.iter(launch_debug_test_args.args):any(function(arg)
-				return string.find(arg, "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=0%.0%.0%.0:")
-					~= nil
-			end),
-			"launch_debug_test should be called with debug agent arguments"
-		)
-		assert(
-			vim.iter(launch_debug_test_args.args):any(function(arg)
-				return arg == "-Xdebug"
-			end),
-			"launch_debug_test should be called with -Xdebug argument"
-		)
+						return "classpath-file-argument"
+					end,
+				},
+				report_folder_name_gen = function(module_dir, build_dir)
+					eq(Path("."), module_dir)
+					eq(Path("target"), build_dir)
 
-		---@diagnostic disable-next-line: need-check-nil
-		eq(true, actual.strategy ~= nil)
-		---@diagnostic disable-next-line: need-check-nil
-		eq("java", actual.strategy.type)
-		---@diagnostic disable-next-line: need-check-nil
-		eq("attach", actual.strategy.request)
-		---@diagnostic disable-next-line: need-check-nil
-		eq("localhost", actual.strategy.host)
-		---@diagnostic disable-next-line: need-check-nil
-		eq(captured_port, actual.strategy.port)
-		---@diagnostic disable-next-line: need-check-nil
-		eq(("neotest-java (on port %s)"):format(captured_port), actual.strategy.name)
-		---@diagnostic disable-next-line: need-check-nil
-		eq(Path("."):name(), actual.strategy.projectName)
-		---@diagnostic disable-next-line: need-check-nil
-		eq(Path("."):to_string(), actual.cwd)
-		---@diagnostic disable-next-line: need-check-nil, undefined-field
-		eq("shouldNotFail", actual.symbol)
-		---@diagnostic disable-next-line: need-check-nil
-		eq("dap", actual.context.strategy)
-		---@diagnostic disable-next-line: need-check-nil
-		eq(Path("report_folder"), actual.context.reports_dir)
-		---@diagnostic disable-next-line: need-check-nil
-		eq(mock_terminated_event, actual.context.terminated_command_event)
-	end)
+					return Path("report_folder")
+				end,
+				build_tool_getter = function()
+					return vim.tbl_extend("force", FakeBuildTool, {
+						get_artifact_id = function()
+							return "example-project"
+						end,
+					})
+				end,
+				detect_project_type = function()
+					return "maven"
+				end,
+				---@diagnostic disable-next-line: missing-fields
+				binaries = {
+					java = function()
+						return Path("java")
+					end,
+				},
+				launch_debug_test = launch_debug_test,
+				project_name_resolver = case.use_resolver and {
+					resolve = function(actual_tree, module_dir)
+						eq(tree, actual_tree)
+						eq(Path("."), module_dir)
+
+						return case.resolved_name
+					end,
+				} or nil,
+			})
+			local actual = spec_builder_instance.build_spec({ tree = tree, strategy = "dap" }, test_config)
+
+			-- then
+			assert(launch_debug_test_called, "launch_debug_test should be called")
+			eq("java", launch_debug_test_args.command)
+			eq(Path("."), launch_debug_test_args.cwd)
+			assert(captured_port ~= nil, "port should be captured from debug agent arguments")
+			assert(
+				vim.iter(launch_debug_test_args.args):any(function(arg)
+					return string.find(arg, "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=0%.0%.0%.0:")
+						~= nil
+				end),
+				"launch_debug_test should be called with debug agent arguments"
+			)
+			assert(
+				vim.iter(launch_debug_test_args.args):any(function(arg)
+					return arg == "-Xdebug"
+				end),
+				"launch_debug_test should be called with -Xdebug argument"
+			)
+
+			---@diagnostic disable-next-line: need-check-nil
+			eq(true, actual.strategy ~= nil)
+			---@diagnostic disable-next-line: need-check-nil
+			eq("java", actual.strategy.type)
+			---@diagnostic disable-next-line: need-check-nil
+			eq("attach", actual.strategy.request)
+			---@diagnostic disable-next-line: need-check-nil
+			eq("localhost", actual.strategy.host)
+			---@diagnostic disable-next-line: need-check-nil
+			eq(captured_port, actual.strategy.port)
+			---@diagnostic disable-next-line: need-check-nil
+			eq(("neotest-java (on port %s)"):format(captured_port), actual.strategy.name)
+			---@diagnostic disable-next-line: need-check-nil
+			eq(case.expected_name, actual.strategy.projectName)
+			---@diagnostic disable-next-line: need-check-nil
+			eq(Path("."):to_string(), actual.cwd)
+			---@diagnostic disable-next-line: need-check-nil, undefined-field
+			eq("shouldNotFail", actual.symbol)
+			---@diagnostic disable-next-line: need-check-nil
+			eq("dap", actual.context.strategy)
+			---@diagnostic disable-next-line: need-check-nil
+			eq(Path("report_folder"), actual.context.reports_dir)
+			---@diagnostic disable-next-line: need-check-nil
+			eq(mock_terminated_event, actual.context.terminated_command_event)
+		end)
+	end
 
 	it("builds a spec even if compilation throws an error (resilience)", function()
 		local path = Path("/user/home/root/src/test/java/com/example/Test.java")

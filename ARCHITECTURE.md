@@ -53,6 +53,7 @@ sequenceDiagram
     Note right of neotest: skip target/build/out/bin,<br/>skip anything under main/
     neotest->>discoverer: discover_positions(file.java)
     discoverer-->>neotest: tree of classes + test methods
+    Note over discoverer: named positions preserve symbol ranges<br/>and UTF-16 character offsets
     Note over discoverer: each test method gets a<br/>lazy id — no javap yet
 
     rect rgba(200, 200, 200, 0.15)
@@ -74,6 +75,12 @@ method requires shelling out to `javap`, which is slow — so that only
 happens lazily, the moment you actually run a specific test
 (`method_id_resolver.lua`).
 
+Named Java positions also preserve the symbol's Tree-sitter `name_range`
+and its UTF-16 character offset (`name_utf16_col`). The DAP strategy
+uses this metadata to resolve the registered JDT.LS project name from
+the symbol's source location without reparsing the file. The existing
+position range and lazy method-ID resolution remain unchanged.
+
 ## 2. Spec building
 
 *Triggered when you run a test — turns "run this" into a real command.*
@@ -85,6 +92,7 @@ sequenceDiagram
     participant proj as root_finder /<br/>build_tool / Project
     participant lsp as JDT.LS (via LSP)
     participant cb as junit_command_builder
+    participant pnr as project_name_resolver
 
     neotest->>sb: build_spec(args)
     sb->>proj: which module is this test in?<br/>(Maven or Gradle?)
@@ -94,8 +102,18 @@ sequenceDiagram
     sb->>cb: assemble the JUnit CLI command
     cb-->>sb: full command + args
     alt debugging (dap)
+        sb->>pnr: resolve(tree, module_dir)
+        pnr->>pnr: find a named position<br/>within the selected module
+        pnr->>lsp: resolveElementAtSelection<br/>(URI, line, UTF-16 column)
+        alt successful resolution
+            lsp-->>pnr: registered project name
+            pnr-->>sb: project name
+        else resolution unavailable or failed
+            pnr-->>sb: nil
+            Note over sb: fall back to module name<br/>and log a warning
+        end
         sb->>sb: launch JVM with debug agent,<br/>wait for it to listen
-        sb-->>neotest: RunSpec (attach to running JVM)
+        sb-->>neotest: RunSpec (attach with projectName)
     else normal run
         sb-->>neotest: RunSpec (command to execute)
     end
@@ -113,6 +131,21 @@ right `--select-method`/`--select-class` selectors. If you're debugging
 (`strategy = "dap"`), it launches the JVM itself and waits for the debug
 agent to start listening instead of handing a plain command back to
 neotest.
+
+Before launching the debug JVM, `core/spec_builder/project_name_resolver.lua`
+resolves the registered JDT.LS project name using a named Java position
+within the selected module. It sends the symbol's document URI, line,
+and UTF-16 character offset through the Java Debug Server command
+`vscode.java.resolveElementAtSelection`.
+
+This avoids assuming that the build-tool module name matches the
+registered JDT.LS project name. The asynchronous request has a default
+timeout of 10 seconds, attempts cancellation on timeout, and ignores
+late responses.
+
+If resolution fails, `SpecBuilder` logs a warning and falls back to the
+existing module name. Normal test execution does not invoke the project
+name resolver.
 
 ## 3. Running results
 

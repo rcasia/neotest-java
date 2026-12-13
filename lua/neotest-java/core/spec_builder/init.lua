@@ -7,6 +7,7 @@ local Project = require("neotest-java.model.project")
 local Path = require("neotest-java.model.path")
 
 --- @class neotest-java.BuildSpecDependencies
+--- @field project_name_resolver? neotest-java.ProjectNameResolver
 --- @field mkdir fun(dir: neotest-java.Path)
 --- @field scan fun(base_dir: neotest-java.Path, opts?: { search_patterns?: string[] }): neotest-java.Path[]
 --- @field compile fun(cwd: neotest-java.Path, compile_mode: string)
@@ -106,6 +107,20 @@ local SpecBuilder = function(deps)
 
 			-- DAP STRATEGY
 			if args.strategy == "dap" then
+				local project_name = module.name
+
+				if deps.project_name_resolver then
+					local resolved_name = deps.project_name_resolver.resolve(tree, module.base_dir)
+
+					if resolved_name then
+						project_name = resolved_name
+					else
+						logger.warn(
+							"Failed to resolve JDTLS project name; falling back to module name: " .. module.name
+						)
+					end
+				end
+
 				local port = random_port()
 
 				-- PREPARE DEBUG TEST COMMAND
@@ -114,7 +129,6 @@ local SpecBuilder = function(deps)
 				logger.debug("junit debug command: ", junit.command, " ", table.concat(junit.args, " "))
 				local terminated_command_event = deps.launch_debug_test(junit.command, junit.args, module.base_dir)
 
-				local project_name = module.name
 				return {
 					strategy = {
 						type = "java",

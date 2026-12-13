@@ -29,6 +29,18 @@ local function get_match_type(captured_nodes)
 	return nil
 end
 
+--- @param line string
+--- @param byte_col integer
+--- @return integer
+local function to_utf16_col(line, byte_col)
+	if vim.fn.has("nvim-0.11") == 1 then
+		return vim.str_utfindex(line, "utf-16", byte_col)
+	end
+
+	local _, utf16_col = vim.str_utfindex(line, byte_col)
+	return utf16_col
+end
+
 --- @param file_path string
 --- @param source string
 --- @param captured_nodes table<string, userdata | userdata[]>
@@ -45,11 +57,18 @@ local function build_position(file_path, source, captured_nodes)
 		return nil
 	end
 
+	local name_range = { name_node:range() }
+	local _, name_col, name_byte = name_node:start()
+
+	local line_prefix = source:sub(name_byte - name_col + 1, name_byte)
+
 	return {
 		type = match_type,
 		path = file_path,
 		name = vim.treesitter.get_node_text(name_node, source),
 		range = { definition_node:range() },
+		name_range = name_range,
+		name_utf16_col = to_utf16_col(line_prefix, name_col),
 	}
 end
 
